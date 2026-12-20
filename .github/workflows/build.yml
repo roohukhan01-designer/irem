@@ -1,0 +1,124 @@
+name: Build Roohu Cloud Player APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Prepare web app
+        run: |
+          mkdir -p www/assets
+          cp index.html www/index.html
+          cat > www/assets/roohu-mark.svg <<'SVG'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+            <defs>
+              <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+                <stop stop-color="#ffd36a"/><stop offset="1" stop-color="#ff784b"/>
+              </linearGradient>
+            </defs>
+            <rect x="5" y="5" width="118" height="118" rx="34" fill="#171a36"/>
+            <path d="M28 26h39c23 0 37 12 37 31 0 15-8 25-22 29l23 20H78L56 86H47v20H28V26zm19 17v27h19c12 0 18-5 18-14S78 43 66 43H47z" fill="url(#g)"/>
+            <circle cx="98" cy="30" r="7" fill="#5be7ff"/>
+          </svg>
+          SVG
+          python3 - <<'PY'
+          p='www/index.html'
+          s=open(p).read()
+          s=s.replace('<div class="mark">R</div>', '<img class="mark" src="assets/roohu-mark.svg" alt="Roohu" style="object-fit:cover;padding:0">')
+          s=s.replace('<div class="logo"><span>R</span><span>O</span><span>O</span><span>H</span><span>U</span></div>', '<img src="assets/roohu-mark.svg" alt="Roohu logo" style="width:116px;height:116px;border-radius:30px;box-shadow:0 0 48px #5be7ff44;animation:pop .8s .3s both">')
+          open(p,'w').write(s)
+          PY
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Create Android project
+        run: npx cap add android
+
+      - name: Add native player sources and dependencies
+        run: |
+          mkdir -p android/app/src/main/java/com/roohu/clouddrive
+          cp MainActivity.java NativePlayerPlugin.java PlayerActivity.java TeraLoginActivity.java android/app/src/main/java/com/roohu/clouddrive/
+          python3 - <<'PY'
+          p='android/app/src/main/AndroidManifest.xml'
+          s=open(p).read()
+          intent='<intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="com.roohu.clouddrive"/></intent-filter>'
+          if 'com.roohu.clouddrive' not in s:
+              s=s.replace('</activity>',intent+'</activity>',1)
+          if 'WRITE_EXTERNAL_STORAGE' not in s:
+              s=s.replace('<application','<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/><application',1)
+          s=s.replace('<application','<application android:usesCleartextTraffic="true"',1) if 'usesCleartextTraffic' not in s else s
+          a='<activity android:name=".PlayerActivity" android:exported="false" android:theme="@style/Theme.AppCompat.NoActionBar" android:screenOrientation="sensor" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"/>'
+          b='<activity android:name=".TeraLoginActivity" android:exported="false" android:theme="@style/Theme.AppCompat.NoActionBar" android:configChanges="orientation|screenSize|keyboardHidden"/>'
+          if '.PlayerActivity' not in s:
+              s=s.replace('</application>',a+b+'</application>')
+          open(p,'w').write(s)
+          p='android/app/build.gradle'
+          g=open(p).read()
+          g=g.replace('dependencies {','dependencies {\n    implementation "androidx.appcompat:appcompat:1.7.0"\n    implementation "androidx.media3:media3-exoplayer:1.3.1"\n    implementation "androidx.media3:media3-ui:1.3.1"',1)
+          open(p,'w').write(g)
+          PY
+
+      - name: Generate premium Android launcher icons
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+          import os
+          sizes={'mipmap-mdpi':48,'mipmap-hdpi':72,'mipmap-xhdpi':96,'mipmap-xxhdpi':144,'mipmap-xxxhdpi':192}
+          for folder,n in sizes.items():
+              d=f'android/app/src/main/res/{folder}'
+              os.makedirs(d,exist_ok=True)
+              im=Image.new('RGB',(n,n),'#171a36')
+              px=im.load()
+              for y in range(n):
+                  for x in range(n):
+                      t=(x+y)/(2*n)
+                      px[x,y]=(int(25+20*t),int(28+13*t),int(58+28*t))
+              dr=ImageDraw.Draw(im)
+              dr.rounded_rectangle((n*.06,n*.06,n*.94,n*.94),radius=int(n*.27),fill='#20264c',outline='#4a5b91',width=max(1,n//40))
+              try: f=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',int(n*.62))
+              except: f=ImageFont.load_default()
+              box=dr.textbbox((0,0),'R',font=f)
+              dr.text(((n-(box[2]-box[0]))/2-box[0],(n-(box[3]-box[1]))/2-box[1]-n*.025),'R',font=f,fill='#ffc36b',stroke_width=max(0,n//100),stroke_fill='#ff784b')
+              dr.ellipse((n*.73,n*.16,n*.84,n*.27),fill='#5be7ff')
+              im.save(f'{d}/ic_launcher.png')
+              im.save(f'{d}/ic_launcher_round.png')
+          PY
+
+      - name: Sync Capacitor
+        run: npx cap sync android
+
+      - name: Build debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Roohu-Cloud-Player-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
